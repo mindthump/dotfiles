@@ -101,7 +101,6 @@ bindkey -M vicmd v edit-command-line
 # Homebrew (only if installed; on the way out on Intel, no bottles)
 if (( $+commands[brew] )); then
   export HOMEBREW_CURL_RETRIES=5
-  export HOMEBREW_FORCE_BREWED_CURL=1
 
   # Ephemeral build environment helper
   brew-build() {
