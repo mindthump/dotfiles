@@ -3,7 +3,7 @@ set showcmd
 set encoding=utf-8
 set smarttab
 
-set pastetoggle=<F2>  " toggle paste mode only when pasting
+set paste
 
 " Stop the fucking beeping
 set vb t_vb=
