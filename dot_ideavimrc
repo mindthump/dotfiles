@@ -1,0 +1,65 @@
+" These are for vim, defaults in nvim
+set showcmd
+set encoding=utf-8
+set smarttab
+
+" Leader
+let mapleader = ","
+let maplocalleader = "\\"
+
+" Use sane regexes.
+nnoremap / /\v
+vnoremap / /\v
+
+set ignorecase
+Plug 'easymotion/vim-easymotion'
+set smartcase
+set number
+set relativenumber
+set incsearch
+set scrolloff=5
+
+" Tabs & Indents
+set tabstop=2       " Number of visual spaces per TAB
+set softtabstop=2   " Number of spaces in tab when editing
+set shiftwidth=2   " Used when indenting with >> and <<
+set shiftround      " Use multiple of shiftwidth when indenting with '<' and '>'
+set expandtab       " Tabs are spaces
+set copyindent      " copy the previous indentation on autoindenting
+
+" TOGGLES
+" Search highlight
+nnoremap <leader><space> :noh<cr>
+" Wrap
+nnoremap <leader>w :set wrap!<CR>
+" List
+set nolist
+nmap <leader>l :set list!<CR>
+set showbreak=↪\ 
+set listchars=tab:▸\ ,eol:↲,nbsp:␣,trail:•,extends:⟩,precedes:⟨
+
+call plug#begin('~/.vim/plugged')
+Plug 'tommcdo/vim-exchange'
+Plug 'justinmk/vim-sneak'
+Plug 'tpope/vim-surround'
+call plug#end()
+
+set peekaboo
+set easymotion
+
+let g:NERDTreeShowHidden=1
+
+set modeline
+
+" Don't use Ex mode, use Q for formatting.
+map Q gq
+
+" -- Map IDE actions to IdeaVim -- https://jb.gg/abva4t
+" Map \r to the Reformat Code action
+map \r <Action>(ReformatCode)
+
+" Map <leader>d to start debug
+map <leader>d <Action>(Debug)
+
+" Map \b to toggle the breakpoint on the current line
+map \b <Action>(ToggleLineBreakpoint)

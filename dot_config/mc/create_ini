@@ -1,0 +1,13 @@
+# Midnight Commander starting settings. chezmoi writes this only if ~/.config/mc/ini
+# is missing (create_ prefix): mc rewrites the file itself when you save setup.
+[Midnight-Commander]
+use_internal_edit=false
+use_internal_view=true
+confirm_exit=false
+auto_save_setup=true
+skin=default
+
+[Panels]
+show_dot_files=true
+navigate_with_arrows=true
+mark_moves_down=true

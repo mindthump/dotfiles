@@ -1,0 +1,78 @@
+# Custom prompt format matching your custom Oh My Zsh theme
+# Line 1: [python_env] username at time in directory (git_branch git_status)
+# Line 2: $ 
+format = """
+$python\
+$username at \
+$time in \
+$directory \
+(${git_branch}${git_status})
+$character"""
+
+# Keep prompt synchronous and responsive
+add_newline = false
+
+# ==============================================================================
+# Username (bold magenta)
+# ==============================================================================
+[username]
+style_user = "bold magenta"
+style_root = "bold red"
+show_always = true
+format = "[$user]($style)"
+
+# ==============================================================================
+# Time (bold yellow: MM/DD/YY HH:MM:SS)
+# ==============================================================================
+[time]
+disabled = false
+time_format = "%m/%d/%y %T"
+style = "bold yellow"
+format = "[$time]($style)"
+
+# ==============================================================================
+# Directory (bold cyan)
+# ==============================================================================
+[directory]
+style = "bold cyan"
+truncation_length = 0
+truncate_to_repo = false
+format = "[$path]($style)"
+
+# ==============================================================================
+# Git Branch & Status
+# ==============================================================================
+[git_branch]
+symbol = ""
+style = "bold white"
+format = "[$branch]($style)"
+
+[git_status]
+style = "bold red"
+format = "[$all_status$ahead_behind]($style)"
+conflicted = " ="
+ahead = " ⇡"
+behind = " ⇣"
+diverged = " ⇕"
+untracked = " ?"
+stashed = " $"
+modified = " ✗"
+staged = " +"
+renamed = " »"
+deleted = " ✘"
+
+# ==============================================================================
+# Python Virtual Environment
+# ==============================================================================
+[python]
+symbol = ""
+style = "bold white"
+format = "([$version]($style)) "
+version_format = "py${raw}"   # e.g. py3.15.2 (interpreter of the active venv)
+
+# ==============================================================================
+# Character ($ prompt)
+# ==============================================================================
+[character]
+success_symbol = "[\\$](bold white) "
+error_symbol = "[\\$](bold red) "

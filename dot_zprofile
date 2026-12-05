@@ -1,0 +1,3 @@
+# Intentionally (almost) empty: PATH and env live in ~/.zshrc (chezmoi template).
+# Installers (OrbStack, MacPorts, uv, ...) like to append lines here. `chezmoi diff`
+# shows anything they add; move it into the chezmoi source if you want to keep it.

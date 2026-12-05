@@ -1,0 +1,6 @@
+# antidote bundles (loaded by ~/.zshrc via `antidote load`)
+zsh-users/zsh-autosuggestions
+zsh-users/zsh-completions
+
+# Keep last: it wraps the widgets defined before it
+zsh-users/zsh-syntax-highlighting

@@ -1,0 +1,173 @@
+# Managed by chezmoi: edit with `chezmoi edit ~/.zshrc`, not here.
+# Rendered for {{ .chezmoi.os }} / {{ .chezmoi.hostname }}{{ if .container }} (container){{ end }}.
+# Unmanaged one-off tweaks (e.g. in a container image) go in ~/.zshrc.extra.
+# set -x
+
+# ==============================================================================
+# 1. Environment & PATH
+# ==============================================================================
+# PATH is assembled only in this file. `typeset -U` drops duplicates (keeping the
+# first), so prepending an entry moves it to the front. Optional dirs use (N):
+# they are added only if they exist.
+typeset -U path fpath
+fpath=(~/.zfunc(N) $fpath)
+{{- if eq .chezmoi.os "darwin" }}
+
+# macOS: MacPorts ahead of Homebrew (Intel /usr/local, Apple Silicon /opt/homebrew)
+path=(/opt/local/bin(N) /opt/local/sbin(N) /opt/homebrew/bin(N) /opt/homebrew/sbin(N) /usr/local/bin(N) $path /usr/local/sbin(N))
+[[ -d /opt/local/share/man ]] && export MANPATH="/opt/local/share/man:$MANPATH"
+# Completions shipped by MacPorts / Homebrew packages (lf, cargo, ...)
+fpath=(/opt/local/share/zsh/site-functions(N) /opt/homebrew/share/zsh/site-functions(N) $fpath)
+# OrbStack (adds ~/.orbstack/bin and its completions)
+[[ -r ~/.orbstack/shell/init.zsh ]] && source ~/.orbstack/shell/init.zsh
+{{- else if eq .chezmoi.os "linux" }}
+
+# Linux
+path=($path /usr/local/sbin(N) /snap/bin(N))
+{{- end }}
+{{- if .k8s }}
+
+# Rancher Desktop and krew binaries
+path=($path ~/.rd/bin(N) ~/.krew/bin(N))
+{{- end }}
+
+# Last word on order: uv-managed Python and tools come first
+path=($HOME/.local/bin $path)
+
+export LESS="-S"
+export SSH_KEY_PATH="${HOME}/.ssh/rsa_id"
+if (( $+commands[nvim] )); then export EDITOR=nvim; else export EDITOR=vim; fi
+
+# ==============================================================================
+# 2. History
+# ==============================================================================
+HISTFILE="${HOME}/.zsh_history"
+HISTSIZE=10000
+SAVEHIST=10000
+setopt SHARE_HISTORY
+
+# ==============================================================================
+# 3. Plugins (antidote), then completion
+# ==============================================================================
+# antidote is a git clone in ~/.antidote (chezmoi run_once script); fall back to
+# Homebrew (Intel / Apple Silicon) or MacPorts copies if present.
+for _a in ~/.antidote/antidote.zsh \
+          /usr/local/opt/antidote/share/antidote/antidote.zsh \
+          /opt/homebrew/opt/antidote/share/antidote/antidote.zsh \
+          /opt/local/share/antidote/antidote.zsh; do
+  [[ -r $_a ]] && { source "$_a"; break; }
+done
+unset _a
+(( $+functions[antidote] )) && antidote load    # reads ~/.zsh_plugins.txt
+
+# compinit after plugins, so zsh-completions' fpath entries are picked up
+autoload -Uz compinit
+# Fast start (-C skips the scan), but rebuild the cache once it is a day old so
+# newly installed completions show up.
+_d=(~/.zcompdump(N.mh+24))
+if (( $#_d )) || [[ ! -e ~/.zcompdump ]]; then compinit; else compinit -C; fi
+unset _d
+zstyle ':completion:*' menu select
+# Case-insensitive (and hyphen/underscore-insensitive) completion
+zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
+
+# ==============================================================================
+# 4. Tool integrations (each only if installed)
+# ==============================================================================
+(( $+commands[uv] ))       && eval "$(uv generate-shell-completion zsh)"
+(( $+commands[atuin] ))    && eval "$(atuin init zsh)"
+(( $+commands[fzf] ))      && source <(fzf --zsh)    # after atuin: fzf keeps Ctrl-R, atuin gets Up
+(( $+commands[starship] )) && eval "$(starship init zsh)"
+(( $+commands[chezmoi] ))  && eval "$(chezmoi completion zsh)"
+(( $+commands[op] ))       && eval "$(op completion zsh)" && compdef _op op
+{{- if eq .chezmoi.os "darwin" }}
+[[ -e ~/.iterm2_shell_integration.zsh ]] && source ~/.iterm2_shell_integration.zsh
+{{- end }}
+
+# ==============================================================================
+# 5. Keybindings (vi mode)
+# ==============================================================================
+bindkey -v
+autoload -Uz edit-command-line
+zle -N edit-command-line
+bindkey -M vicmd v edit-command-line
+
+# ==============================================================================
+# 6. Aliases & functions
+# ==============================================================================
+[[ -f ~/.config/zsh/aliases.zsh ]] && source ~/.config/zsh/aliases.zsh
+{{- if eq .chezmoi.os "darwin" }}
+
+# Homebrew (only if installed; on the way out on Intel, no bottles)
+if (( $+commands[brew] )); then
+  export HOMEBREW_CURL_RETRIES=5
+  export HOMEBREW_FORCE_BREWED_CURL=1
+
+  # Ephemeral build environment helper
+  brew-build() {
+    local sdk=$(xcrun --sdk macosx --show-sdk-path)
+    SDKROOT="$sdk" \
+    CC=clang \
+    CXX=clang++ \
+    CFLAGS="-isysroot $sdk" \
+    CXXFLAGS="-isysroot $sdk -std=c++11" \
+    HOMEBREW_CURL_RETRIES=10 \
+    brew install "$@"
+  }
+fi
+
+# copy: command output, text files, or raw text to the macOS clipboard
+{{ template "copy-darwin.zsh" . -}}
+{{- else }}
+
+# copy: stdin or arguments to the clipboard, if there is one
+if (( $+commands[wl-copy] )); then
+  copy() { if (( $# )); then print -rn -- "$*" | wl-copy; else wl-copy; fi }
+elif (( $+commands[xclip] )); then
+  copy() { if (( $# )); then print -rn -- "$*" | xclip -selection clipboard; else xclip -selection clipboard; fi }
+fi
+{{- end }}
+{{- if .k8s }}
+
+# Docker / Kubernetes
+[[ -f ~/.config/zsh/k8s.zsh ]] && source ~/.config/zsh/k8s.zsh
+(( $+commands[kubectl] )) && source <(kubectl completion zsh)
+{{- end }}
+{{- if eq .chezmoi.hostname "MacBook-Pro" }}
+
+# ==============================================================================
+# 7. This machine: Intel MacBook Pro @home
+# ==============================================================================
+# Named directories (cd ~mock, ...)
+hash -d mock=~/repos/MockExample
+hash -d paf=~/repos/python_app_framework
+hash -d morty=/Volumes/morty\'s\ home
+hash -d vkk=~/repos/vagrant-kubeadm-kubernetes
+hash -d tk=~/repos/toolkit
+hash -d ckac=~/repos/udemy-cka-course
+
+export DOCKER_BUILDKIT=1
+export KUBECONFIG="${HOME}/.kube/config:${HOME}/repos/vagrant-kubeadm-kubernetes/configs/config"
+
+# Directory-specific tmux windows
+alias tpaf='tmux neww -c ~/repos/python_app_framework -n paf'
+alias tvkk='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n vkk'
+alias ttk='tmux neww -c ~/repos/toolkit -n tk'
+alias tcka='tmux neww -c ~/repos/udemy-cka-course -n cka-course'
+alias tkmaster='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n k8s-master vagrant ssh master'
+alias tknode01='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n k8s-node01 vagrant ssh node01'
+alias lgtk='tmux new-window -n TK lazygit -p ~/repos/toolkit'
+alias lgpaf='tmux new-window -n PAF lazygit -p ~/repos/python_app_framework'
+alias lgkj='tmux new-window -n J-K lazygit -p ~/repos/kubernetes-jenkins'
+
+# Everyday Python venv (uv-managed); goes ahead of ~/.local/bin on purpose
+source ~/.venvs/daily/bin/activate
+{{- end }}
+
+# ==============================================================================
+# 8. Unmanaged extras, then byobu auto-start (last)
+# ==============================================================================
+[[ -f ~/.zshrc.extra ]] && source ~/.zshrc.extra
+{{- if .byobu }}
+(( $+commands[byobu-launch] )) && { _byobu_sourced=1 . "$commands[byobu-launch]" 2>/dev/null || true; }
+{{- end }}

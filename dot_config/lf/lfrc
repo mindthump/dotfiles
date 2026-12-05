@@ -1,0 +1,36 @@
+# lf config (managed by chezmoi). Docs: `lf -doc`.
+# `lf` in zsh is aliased to lfcd, so quitting leaves you in lf's last directory.
+
+set hidden true            # show dotfiles; toggle with .
+set ignorecase true
+set icons false            # no Nerd Font needed (containers, plain terminals)
+set drawbox true
+set ratios 1:2:3
+set scrolloff 5
+set info size:time
+set timefmt "2006-01-02 15:04"
+set period 1               # pick up changes made outside lf
+
+# Previews: bat if installed, else plain text
+set previewer ~/.config/lf/preview
+
+map . set hidden!
+map <enter> open
+map D delete
+map R reload
+
+# Jump to common places
+map gh cd ~
+map gc cd ~/.config
+map gr cd ~/repos
+map gd cd ~/.local/share/chezmoi
+map gt cd /tmp
+
+# a: make a directory, A: make a file
+cmd mkdir %mkdir -p -- "$@"
+cmd touch %touch -- "$@"
+map a push :mkdir<space>
+map A push :touch<space>
+
+# Open the current file in $EDITOR
+map e $$EDITOR "$f"

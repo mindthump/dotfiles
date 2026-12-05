@@ -1,0 +1,18 @@
+README.md
+LICENSE
+{{ if not .k8s }}
+.config/zsh/k8s.zsh
+{{ end }}
+{{ if not .gui }}
+.config/neovide
+.gvimrc
+{{ end }}
+{{ if not .nvim }}
+.config/nvim
+{{ end }}
+{{ if not .byobu }}
+.byobu
+{{ end }}
+{{ if ne .chezmoi.os "darwin" }}
+.hushlogin
+{{ end }}

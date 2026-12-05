@@ -1,0 +1,11 @@
+#!/bin/sh
+# lf previewer: $1 = file, $2 = width, $3 = height
+case "$(file -Lb --mime-type -- "$1")" in
+  text/*|application/json|application/x-ndjson|application/xml|application/javascript)
+    if command -v bat >/dev/null 2>&1; then
+      exec bat --color=always --style=plain --paging=never --line-range=:"$3" -- "$1"
+    fi
+    exec head -n "$3" -- "$1" ;;
+  inode/directory) exec ls -la -- "$1" ;;
+  *) file -Lb -- "$1" ;;
+esac

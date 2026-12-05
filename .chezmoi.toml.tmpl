@@ -1,0 +1,24 @@
+{{- /* Machine facts, worked out at `chezmoi init`. No prompts, so the one-line
+       bootstrap runs unattended in containers. Override any flag with an env var
+       at init time, e.g.  DOTFILES_K8S=true chezmoi init --apply <repo>  */ -}}
+{{- $container := or (ne (env "container") "") (ne (env "KUBERNETES_SERVICE_HOST") "") (stat "/.dockerenv" | not | not) (stat "/run/.containerenv" | not | not) -}}
+{{- $darwin := eq .chezmoi.os "darwin" -}}
+
+{{- $k8s := and (not $container) (or $darwin (ne (lookPath "kubectl") "")) -}}
+{{- with env "DOTFILES_K8S" }}{{ $k8s = eq . "true" "1" "yes" }}{{ end -}}
+
+{{- $gui := and $darwin (not $container) -}}
+{{- with env "DOTFILES_GUI" }}{{ $gui = eq . "true" "1" "yes" }}{{ end -}}
+
+{{- $byobu := not $container -}}
+{{- with env "DOTFILES_BYOBU" }}{{ $byobu = eq . "true" "1" "yes" }}{{ end -}}
+
+{{- $nvim := or (not $container) (ne (lookPath "nvim") "") -}}
+{{- with env "DOTFILES_NVIM" }}{{ $nvim = eq . "true" "1" "yes" }}{{ end -}}
+
+[data]
+    container = {{ $container }}
+    k8s       = {{ $k8s }}   # docker/kubectl aliases + completion, krew/Rancher PATH
+    gui       = {{ $gui }}   # neovide, gvim
+    byobu     = {{ $byobu }} # byobu config + auto-start
+    nvim      = {{ $nvim }}
