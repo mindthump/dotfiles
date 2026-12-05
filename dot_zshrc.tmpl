@@ -34,7 +34,7 @@ path=($path ~/.rd/bin(N) ~/.krew/bin(N))
 # Last word on order: uv-managed Python and tools come first
 path=($HOME/.local/bin $path)
 
-export LESS="-S"
+export LESS="-RSi"   # -R colour codes, -S chop long lines, -i smart-case search
 export SSH_KEY_PATH="${HOME}/.ssh/rsa_id"
 if (( $+commands[nvim] )); then export EDITOR=nvim; else export EDITOR=vim; fi
 
