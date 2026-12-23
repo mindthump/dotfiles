@@ -168,5 +168,6 @@ source ~/.venvs/daily/bin/activate
 # ==============================================================================
 [[ -f ~/.zshrc.extra ]] && source ~/.zshrc.extra
 {{- if .byobu }}
-(( $+commands[byobu-launch] )) && { _byobu_sourced=1 . "$commands[byobu-launch]" 2>/dev/null || true; }
+# Skip in JetBrains IDE terminals: they'd join the shared byobu session.
+[[ $TERMINAL_EMULATOR != JetBrains-JediTerm ]] && (( $+commands[byobu-launch] )) && { _byobu_sourced=1 . "$commands[byobu-launch]" 2>/dev/null || true; }
 {{- end }}
