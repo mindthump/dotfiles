@@ -42,3 +42,9 @@ chezmoi re-add            # pull edits made directly in $HOME back into the sour
 chezmoi update            # git pull + apply (on other machines)
 chezmoi cd                # shell in the source repo; commit and push from there
 ```
+
+## License
+
+[MIT](LICENSE), except for third-party files, which keep their own licenses:
+`dot_vim/autoload/plug.vim` ([vim-plug](https://github.com/junegunn/vim-plug), MIT, Junegunn Choi)
+and the files under `dot_byobu/` that come from [byobu](https://www.byobu.org/) (GPL-3.0).
