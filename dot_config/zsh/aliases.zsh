@@ -57,6 +57,36 @@ lg()
 }
 alias lgdot='tmux new-window -n DOT lazygit -p "$(chezmoi source-path)"'
 
+# Accept "# comments" typed or pasted at the prompt (step relies on this)
+setopt interactivecomments
+
+# step [file]: run the clipboard (or a file) one command at a time, asking first
+step() {
+  local _src=$(if (( $# )); then cat -- "$1"; else pbpaste; fi) _line _cmd='' _ans
+  for _line in "${(@f)_src}"; do
+    _cmd+=${_cmd:+$'\n'}$_line
+    # keep collecting until the command is complete
+    [[ $_cmd == *\\ ]] && continue
+    zsh -n -c "$_cmd" 2>/dev/null || continue
+    # zsh -n accepts an unfinished here-document, so check for its end marker
+    if [[ $_cmd =~ '(^|[^<])<<-?[[:space:]]*["'\'']?([A-Za-z_][A-Za-z0-9_]*)' ]]; then
+      print -r -- "$_cmd" | grep -qx "[[:blank:]]*$match[2]" || continue
+    fi
+    # skip blank lines and comments
+    if [[ $_cmd =~ '^[[:space:]]*(#.*)?$' ]]; then _cmd=''; continue; fi
+    print -r -- $'\n'"> $_cmd"
+    read -k1 "_ans?[Enter] run, [s] skip, [q] quit: "
+    [[ $_ans == $'\n' ]] || print
+    case $_ans in
+      $'\n') eval "$_cmd" || print "** exit status $?" ;;
+      s) ;;
+      *) return 1 ;;
+    esac
+    _cmd=''
+  done
+  [[ -z $_cmd ]] || print -r -- "Incomplete command not run: $_cmd"
+}
+
 # File managers that cd to the last directory on exit
 # lf: same as lf's own lfcd.sh (/opt/local/share/lf/lfcd.sh on MacPorts)
 lfcd () {
