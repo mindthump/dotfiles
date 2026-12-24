@@ -143,7 +143,6 @@ hash -d paf=~/repos/python_app_framework
 hash -d morty=/Volumes/morty\'s\ home
 hash -d vkk=~/repos/vagrant-kubeadm-kubernetes
 hash -d tk=~/repos/toolkit
-hash -d ckac=~/repos/udemy-cka-course
 
 export DOCKER_BUILDKIT=1
 export KUBECONFIG="${HOME}/.kube/config:${HOME}/repos/vagrant-kubeadm-kubernetes/configs/config"
@@ -152,12 +151,10 @@ export KUBECONFIG="${HOME}/.kube/config:${HOME}/repos/vagrant-kubeadm-kubernetes
 alias tpaf='tmux neww -c ~/repos/python_app_framework -n paf'
 alias tvkk='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n vkk'
 alias ttk='tmux neww -c ~/repos/toolkit -n tk'
-alias tcka='tmux neww -c ~/repos/udemy-cka-course -n cka-course'
 alias tkmaster='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n k8s-master vagrant ssh master'
 alias tknode01='tmux neww -c ~/repos/vagrant-kubeadm-kubernetes -n k8s-node01 vagrant ssh node01'
 alias lgtk='tmux new-window -n TK lazygit -p ~/repos/toolkit'
 alias lgpaf='tmux new-window -n PAF lazygit -p ~/repos/python_app_framework'
-alias lgkj='tmux new-window -n J-K lazygit -p ~/repos/kubernetes-jenkins'
 
 # Everyday Python venv (uv-managed); goes ahead of ~/.local/bin on purpose
 source ~/.venvs/daily/bin/activate
