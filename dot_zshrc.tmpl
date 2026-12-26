@@ -162,6 +162,17 @@ alias lgpaf='tmux new-window -n PAF lazygit -p ~/repos/python_app_framework'
 
 # Everyday Python venv (uv-managed); goes ahead of ~/.local/bin on purpose
 source ~/.venvs/daily/bin/activate
+{{- else if eq .chezmoi.hostname "MacBook-Air" }}
+
+# ==============================================================================
+# 7. This machine: M5 MacBook Air
+# ==============================================================================
+# Containers and Kubernetes stay on the Pro, so `k8s` is off here by default
+# (see .chezmoi.toml.tmpl).
+
+# Everyday Python venv (uv-managed), once it exists; ahead of ~/.local/bin on
+# purpose. Create it with: uv venv ~/.venvs/daily
+[[ -r ~/.venvs/daily/bin/activate ]] && source ~/.venvs/daily/bin/activate
 {{- end }}
 
 # ==============================================================================

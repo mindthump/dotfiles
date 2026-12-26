@@ -24,13 +24,18 @@ Worked out at `chezmoi init` in `.chezmoi.toml.tmpl`:
 | Flag | Default | Turns on |
 |---|---|---|
 | `container` | detected (`/.dockerenv`, `$container`, k8s env) | minimal setup |
-| `k8s` | macOS, or `kubectl` present; never in containers | docker/kubectl aliases, krew PATH |
+| `k8s` | macOS (except the Air), or `kubectl` present; never in containers | docker/kubectl aliases, krew PATH |
 | `gui` | macOS, not a container | neovide and gvim config |
 | `byobu` | not a container | byobu config and auto-start |
 | `nvim` | not a container, or `nvim` present | Neovim config |
 
 Override any flag at init time, e.g. `DOTFILES_K8S=true chezmoi init --apply mindthump/dotfiles`.
 OS and hostname differences live in templates (`dot_zshrc.tmpl`, `.chezmoiignore`).
+The Macs are matched by hostname (`MacBook-Pro`, `MacBook-Air`), so set the name before `chezmoi init`:
+
+```sh
+for n in ComputerName LocalHostName HostName; do sudo scutil --set $n MacBook-Air; done
+```
 
 ## Day to day
 
