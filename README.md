@@ -48,6 +48,31 @@ chezmoi update            # git pull + apply (on other machines)
 chezmoi cd                # shell in the source repo; commit and push from there
 ```
 
+## Copy and move between the Macs
+
+`cp2pro`, `cp2air`, `mv2pro` and `mv2air` send files from this Mac to the one in the name,
+with rsync over SSH. They take the same arguments as `cp` and `mv`:
+
+```sh
+cp2pro song.wav Music/Demos/       # into ~/Music/Demos on the Pro
+mv2pro a.mov b.mov ~/Movies/       # several sources need an existing folder
+cp2pro --same-path ~/Projects/*    # to the same places on the Pro
+mv2pro --dry-run Song Music/       # preview
+cp2pro --check                     # test the connection and setup
+```
+
+They differ from `cp` and `mv` in a few ways:
+
+- Folders don't need `-R`.
+- They ask before replacing a different version (`-f` replaces, `-n` skips).
+- `mv2...` checks every copy, then puts the originals in the Trash.
+- An interrupted copy resumes when you run the command again.
+
+Each Mac needs [uv](https://docs.astral.sh/uv/) and rsync 3.2.4 or later (not Apple's), and
+Remote Login turned on. If `~/.ssh/config` defines `pro` or `air`, they are used.
+All four names are symlinks to one script, `send2mac`. To test it:
+`python3 -m unittest discover tests` (needs Python 3.12 or later).
+
 ## License
 
 [MIT](LICENSE), except for third-party files, which keep their own licenses:

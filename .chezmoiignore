@@ -1,4 +1,5 @@
 README.md
+tests
 LICENSE
 {{ if not .k8s }}
 .config/zsh/k8s.zsh
@@ -16,4 +17,7 @@ LICENSE
 {{ if ne .chezmoi.os "darwin" }}
 .hushlogin
 .local/bin/bearcli
+.local/bin/send2mac
+.local/bin/cp2*
+.local/bin/mv2*
 {{ end }}

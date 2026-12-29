@@ -1,0 +1,674 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Copy or move files from this Mac to the other one, with rsync over SSH.
+
+One script behind four names (symlinks): cp2pro, cp2air, mv2pro, mv2air.
+The name picks the action (cp or mv) and the Mac that receives the files.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TARGETS = {"pro": "MacBook-Pro", "air": "MacBook-Air"}
+MIN_RSYNC = (3, 2, 4)  # first version that quotes remote file names itself
+RSYNC_PLACES = ("/opt/local/bin/rsync", "/opt/homebrew/bin/rsync", "/usr/local/bin/rsync")
+CONNECT_SECONDS = 60  # how long to wait for a sleeping Mac
+IGNORED = {".DS_Store"}  # copied, but never worth a question or a failed check
+PARTIAL_DIR = ".rsync-partial"
+# Attributes macOS manages itself and may refuse to let rsync write
+SYSTEM_XATTRS = ("com.apple.provenance", "com.apple.macl")
+
+EPILOG = """\
+Sources are on this Mac. The destination is on the other one: a relative path
+there starts from your home folder. If the destination is an existing folder,
+files go inside it; otherwise it is the new name.
+
+examples:
+  {prog} song.wav Music/Demos/        into ~/Music/Demos on the other Mac
+  {prog} a.mov b.mov ~/Movies/        several sources need an existing folder
+  {prog} --same-path ~/Projects/*     to the same places on the other Mac
+  {prog} --dry-run Song Music/        show what would happen
+
+It connects to `pro` or `air` if ~/.ssh/config defines them, and otherwise to
+MacBook-Pro.local or MacBook-Air.local. SEND2MAC_HOST overrides either.
+"""
+
+
+class Problem(Exception):
+    """Something to tell the user before stopping."""
+
+
+def say(message: str = "") -> None:
+    print(message, flush=True)
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def human(size: float) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if size < 1000:
+            return f"{size:.0f} {unit}" if unit in ("bytes", "KB") else f"{size:.1f} {unit}"
+        size /= 1000
+    return f"{size:.1f} TB"
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    kwargs.setdefault("stdout", subprocess.PIPE)
+    return subprocess.run(cmd, encoding="utf-8", errors="surrogateescape", **kwargs)
+
+
+# --- This Mac ---------------------------------------------------------------
+
+
+def local_name() -> str:
+    try:
+        name = run(["scutil", "--get", "LocalHostName"], stderr=subprocess.DEVNULL).stdout.strip()
+    except FileNotFoundError:
+        name = ""
+    return name or os.uname().nodename
+
+
+def ssh_host(where: str) -> str:
+    """The `pro` or `air` alias if ~/.ssh/config has one, else the network name."""
+    if host := os.environ.get("SEND2MAC_HOST"):
+        return host
+    config = run(["ssh", "-G", where], stderr=subprocess.DEVNULL).stdout
+    match = re.search(r"^hostname (\S+)$", config, re.MULTILINE)
+    return where if match and match[1] != where else f"{TARGETS[where]}.local"
+
+
+def is_target(hostname: str, target: str) -> bool:
+    """True for MacBook-Pro, macbook-pro.local, or MacBook-Pro-2 (a Bonjour rename)."""
+    short = hostname.split(".")[0].lower()
+    return re.fullmatch(re.escape(target.lower()) + r"(-\d+)?", short) is not None
+
+
+def rsync_version(text: str) -> tuple[int, ...]:
+    match = re.search(r"^rsync\s+version v?(\d+)\.(\d+)\.(\d+)", text, re.MULTILINE)
+    return tuple(map(int, match.groups())) if match else (0,)
+
+
+def has_crtimes(text: str) -> bool:
+    return re.search(r"(?<!no )\bcrtimes\b", text) is not None
+
+
+def find_rsync() -> tuple[str, str]:
+    """Path and --version text of a real rsync 3 (Apple's own is openrsync)."""
+    for path in (*RSYNC_PLACES, shutil.which("rsync")):
+        if path and os.access(path, os.X_OK):
+            text = run([path, "--version"], stderr=subprocess.DEVNULL).stdout
+            if rsync_version(text) >= MIN_RSYNC:
+                return path, text
+    raise Problem(f"This Mac needs rsync {'.'.join(map(str, MIN_RSYNC))} or later.\n{RSYNC_HELP}")
+
+
+RSYNC_HELP = "Install it with `brew install rsync` or `sudo port install rsync`."
+
+
+def find_trash() -> str:
+    path = "/usr/bin/trash" if os.access("/usr/bin/trash", os.X_OK) else shutil.which("trash")
+    if not path:
+        raise Problem("Moving needs the `trash` command, which comes with macOS 15 and later.")
+    return path
+
+
+# --- The other Mac ----------------------------------------------------------
+
+
+@dataclass
+class Remote:
+    host: str  # what ssh connects to
+    label: str  # what messages call it
+    control: str
+    home: str = ""
+    name: str = ""
+    rsync: str = ""
+    version: str = ""
+    caffeinate: bool = False
+
+    @property
+    def ssh(self) -> list[str]:
+        return ["ssh", "-o", f"ControlPath={self.control}", "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveCountMax=4"]
+
+    def connect(self) -> None:
+        """Open one shared connection, giving a sleeping Mac time to wake."""
+        deadline = time.monotonic() + CONNECT_SECONDS
+        waiting = False
+        while True:
+            with tempfile.TemporaryFile("w+") as errors:
+                code = subprocess.run(
+                    [*self.ssh, "-MNf", "-o", "ConnectTimeout=8",
+                     "-o", "Ciphers=^aes128-gcm@openssh.com", self.host],
+                    stdout=subprocess.DEVNULL, stderr=errors).returncode
+                errors.seek(0)
+                message = errors.read().strip()
+            if code == 0:
+                return
+            if not re.search(r"timed out|no route|resolve|is down|unreachable|not known|reset",
+                             message, re.IGNORECASE):
+                raise Problem(f"Could not sign in to {self.label} ({self.host}):\n{message}\n"
+                              "Check that Remote Login is on there "
+                              "(System Settings > General > Sharing).")
+            if time.monotonic() >= deadline:
+                raise Problem(
+                    f"{self.host} did not answer:\n{message}\n"
+                    "It may be asleep, off, or on another network. If it is awake, check that\n"
+                    "this terminal app is allowed under System Settings > Privacy & Security >\n"
+                    "Local Network. Nothing was changed.")
+            if not waiting:
+                say(f"No answer from {self.label} yet; it may be asleep. "
+                    f"Trying for about {CONNECT_SECONDS} seconds...")
+                waiting = True
+            time.sleep(2)
+
+    def close(self) -> None:
+        subprocess.run([*self.ssh, "-O", "exit", self.host],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def sh(self, script: str, *args: str, stdin: str = "") -> str:
+        """Run a POSIX sh script there, whatever the login shell is."""
+        command = shlex.join(["sh", "-c", script, "sh", *args])
+        result = run([*self.ssh, self.host, command], input=stdin)
+        if result.returncode:
+            raise Problem(f"A command failed on {self.label} (exit {result.returncode}).")
+        return result.stdout
+
+    def probe(self) -> None:
+        fields = self.sh(r"""
+            printf '%s\0' "$HOME" "$(scutil --get LocalHostName 2>/dev/null || hostname)"
+            command -v caffeinate >/dev/null 2>&1 && printf 'yes\0' || printf 'no\0'
+            for r in "$@" "$(command -v rsync)"; do
+                [ -x "$r" ] && printf '%s\0%s\0' "$r" "$("$r" --version 2>/dev/null)"
+            done
+            true
+        """, *RSYNC_PLACES).split("\0")
+        self.home, self.name, caffeinate = fields[:3]
+        self.caffeinate = caffeinate == "yes"
+        for path, version in zip(fields[3::2], fields[4::2]):
+            if rsync_version(version) >= MIN_RSYNC:
+                self.rsync, self.version = path, version
+                return
+
+    def kinds(self, paths: list[str]) -> list[str]:
+        """'dir', 'file' or 'none' for each path, following symlinks."""
+        return self.sh("""
+            for p in "$@"; do
+                if [ -d "$p" ]; then echo dir
+                elif [ -e "$p" ] || [ -L "$p" ]; then echo file
+                else echo none; fi
+            done
+        """, *paths).split()
+
+    def tree(self, paths: list[str]) -> tuple[set[str], set[str]]:
+        """Everything already at these paths: (folders, everything else)."""
+        out = self.sh(r"""
+            for p in "$@"; do
+                if [ -e "$p" ] || [ -L "$p" ]; then
+                    find "$p" -type d -exec printf 'd%s\0' {} +
+                    find "$p" ! -type d -exec printf 'f%s\0' {} +
+                fi
+            done
+        """, *paths).split("\0")
+        return {p[1:] for p in out if p[:1] == "d"}, {p[1:] for p in out if p[:1] == "f"}
+
+    def hashes(self, paths: list[str]) -> list[str]:
+        if not paths:
+            return []
+        out = self.sh("if command -v shasum >/dev/null; then xargs -0 shasum -a 256; "
+                      "else xargs -0 sha256sum; fi", stdin="".join(p + "\0" for p in paths))
+        return [line.lstrip("\\")[:64] for line in out.splitlines()]
+
+
+# --- Working out what goes where --------------------------------------------
+
+
+@dataclass
+class Source:
+    path: str  # what rsync reads
+    final: str  # where it ends up on the other Mac
+    original: str  # what the user named (goes to the Trash after a move)
+    is_dir: bool
+
+
+@dataclass
+class Batch:
+    """One rsync run: several sources keeping their names, or one renamed."""
+    sources: list[Source]
+    dest: str
+    renamed: bool = False
+
+    def args(self) -> list[str]:
+        if self.renamed:
+            source = self.sources[0]
+            return [source.path + "/" if source.is_dir else source.path]
+        return [s.path for s in self.sources]
+
+    def locate(self, name: str) -> tuple[Source, str, str]:
+        """Source, local path and remote path for a name in rsync's output."""
+        if self.renamed:
+            source = self.sources[0]
+            rest = os.path.normpath(name) if source.is_dir else "."
+        else:
+            first, _, rest = name.partition("/")
+            source = self.by_name[first]
+        if rest in ("", "."):
+            return source, source.path, source.final
+        return source, f"{source.path}/{rest}", f"{source.final}/{rest}"
+
+    def __post_init__(self) -> None:
+        self.by_name = {os.path.basename(s.path): s for s in self.sources}
+
+
+def check_sources(names: list[str], moving: bool) -> list[tuple[str, str]]:
+    """(path as named, path to read) for each source."""
+    home = os.path.expanduser("~")
+    found = []
+    for name in names:
+        path = os.path.abspath(name)
+        if not os.path.lexists(path):
+            raise Problem(f"{name}: no such file or folder on this Mac")
+        if Path(home).is_relative_to(path):
+            raise Problem(f"{name}: refusing to send your whole home folder or anything above it")
+        # Like cp, follow a link named directly; like mv, move the link itself.
+        # Links inside folders are always sent as links.
+        read = path
+        if os.path.islink(path) and not moving:
+            read = os.path.realpath(path)
+            if not os.path.exists(read):
+                raise Problem(f"{name}: the link points to something that does not exist")
+        found.append((path, read))
+    if moving:
+        paths = [Path(p) for p, _ in found]
+        for a in paths:
+            for b in paths:
+                if a != b and a.is_relative_to(b):
+                    raise Problem(f"{a} is inside {b}; name only one of them")
+    return found
+
+
+def remote_path(dest: str, home: str) -> str:
+    """Turn a destination argument into an absolute path on the other Mac."""
+    local_home = os.path.expanduser("~")
+    if dest == "~" or dest.startswith("~/"):
+        dest = dest[2:]
+    elif dest == local_home or dest.startswith(local_home + "/"):
+        dest = dest[len(local_home) + 1:]  # the shell expanded ~ for this Mac
+    return os.path.normpath(os.path.join(home, dest))
+
+
+def plan(args, remote: Remote, moving: bool) -> list[Batch]:
+    names = args.paths if args.same_path else args.paths[:-1]
+    found = check_sources(names, moving)
+    targets: list[tuple[str, str]] = []  # (folder on the other Mac, name in it)
+
+    if args.same_path:
+        home = os.path.expanduser("~")
+        for path, _ in found:
+            if not path.startswith(home + "/"):
+                raise Problem(f"{path} is outside your home folder; give a destination instead")
+            targets.append(os.path.split(os.path.join(remote.home, path[len(home) + 1:])))
+    else:
+        wanted = args.paths[-1]
+        dest = remote_path(wanted, remote.home)
+        kind, parent = remote.kinds([dest, os.path.dirname(dest)])
+        if kind == "dir" and not args.no_target_directory:
+            targets = [(dest, os.path.basename(path)) for path, _ in found]
+        elif len(found) > 1:
+            raise Problem(f"{dest} is not a folder on {remote.label}; several sources need one")
+        elif wanted.endswith("/") and kind != "dir":
+            raise Problem(f"{dest} is not a folder on {remote.label}")
+        elif parent != "dir":
+            raise Problem(f"{os.path.dirname(dest)} is not a folder on {remote.label}")
+        else:
+            targets = [os.path.split(dest)]
+
+    finals = [os.path.join(*target) for target in targets]
+    seen: set[str] = set()
+    for final in finals:
+        if final in seen:
+            raise Problem(f"More than one source would become {final}")
+        seen.add(final)
+
+    batches: list[Batch] = []
+    keeping: dict[str, list[Source]] = {}
+    for (path, read), (folder, name), final in zip(found, targets, finals):
+        source = Source(read, final, path, os.path.isdir(read) and not os.path.islink(read))
+        if os.path.basename(read) == name:
+            keeping.setdefault(folder, []).append(source)
+        else:
+            batches.append(Batch([source], final, renamed=True))
+    batches += [Batch(sources, folder.rstrip("/") + "/") for folder, sources in keeping.items()]
+    return batches
+
+
+# --- rsync ------------------------------------------------------------------
+
+
+@dataclass
+class Item:
+    flags: str
+    size: int
+    batch: Batch
+    source: Source
+    local: str
+    remote: str
+
+    @property
+    def is_dir(self) -> bool:
+        return self.flags[1] == "d"
+
+    @property
+    def is_new(self) -> bool:
+        return self.flags.endswith("+++")
+
+    @property
+    def sent(self) -> bool:
+        """Content would change there (not just dates or permissions)."""
+        return self.flags[0] != "."
+
+
+@dataclass
+class Rsync:
+    path: str
+    version: str
+    remote: Remote
+    base: list[str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        there = shlex.quote(self.remote.rsync)
+        if self.remote.caffeinate:
+            there = "caffeinate -i " + there
+        self.base = [self.path, "-aHX", "-8", "--mkpath", f"--partial-dir={PARTIAL_DIR}",
+                     *(f"--filter=-x {name}" for name in SYSTEM_XATTRS),
+                     "-e", shlex.join(self.remote.ssh), f"--rsync-path={there}"]
+        if has_crtimes(self.version) and has_crtimes(self.remote.version):
+            self.base.append("--crtimes")
+
+    def command(self, batch: Batch, *extra: str) -> list[str]:
+        return [*self.base, *extra, "--", *batch.args(), f"{self.remote.host}:{batch.dest}"]
+
+    def compare(self, batches: list[Batch], *extra: str) -> list[Item]:
+        """What rsync would do, without doing it."""
+        items = []
+        for batch in batches:
+            result = run(self.command(batch, "--dry-run", "--out-format=%i %l %n", *extra))
+            if result.returncode:
+                raise Problem(f"rsync could not compare the files (exit {result.returncode}). "
+                              "Nothing was changed by this step.")
+            for line in result.stdout.splitlines():
+                match = re.fullmatch(r"([<>ch.*]\S{10}) +(\d+) (.*)", line)
+                if match:
+                    name = re.sub(r"\\#(\d{3})", lambda m: chr(int(m[1], 8)), match[3])
+                    items.append(Item(match[1], int(match[2]), batch,
+                                      *batch.locate(name.rstrip("/"))))
+        return items
+
+    def copy(self, batch: Batch, *extra: str) -> int:
+        return subprocess.run(self.command(batch, *extra)).returncode
+
+
+def file_hash(path: str) -> str:
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def find_conflicts(items: list[Item], remote: Remote, batches: list[Batch]) -> list[Item]:
+    """Items that would replace something different on the other Mac."""
+    folders, others = remote.tree([s.final for b in batches for s in b.sources])
+    clashes = [i for i in items if i.remote in (others if i.is_dir else folders)]
+    if clashes:
+        listed = "\n".join(f"  {i.remote}" for i in clashes[:10])
+        raise Problem("A folder and a file (or link) have the same name, so nothing was sent:\n"
+                      + listed)
+
+    existing = [i for i in items if i.sent and not i.is_dir
+                and (not i.is_new or i.remote in others)
+                and os.path.basename(i.local) not in IGNORED]
+    # Same size but a different date: compare the contents before asking
+    same_size = [i for i in existing if i.flags[1] == "f" and not i.is_new and i.flags[3] != "s"]
+    matching = set()
+    for item, digest in zip(same_size, remote.hashes([i.remote for i in same_size]), strict=True):
+        if file_hash(item.local) == digest:
+            matching.add(item.remote)
+    return [i for i in existing if i.remote not in matching]
+
+
+def ask_about(conflicts: list[Item], remote: Remote) -> str:
+    """'replace' or 'skip'; stops on anything else."""
+    say(f"\n{plural(len(conflicts), 'different version')} already on {remote.label}:")
+    for item in conflicts[:20]:
+        say(f"  {item.remote}")
+    if len(conflicts) > 20:
+        say(f"  ... and {len(conflicts) - 20:,} more")
+    if not sys.stdin.isatty():
+        raise Problem("Nothing was sent. Use -f to replace them or -n to skip them.")
+    while True:
+        answer = input("[r]eplace them, [s]kip them, or [q]uit? ").strip().lower()
+        if answer in ("r", "replace"):
+            return "replace"
+        if answer in ("s", "skip"):
+            return "skip"
+        if answer in ("q", "quit", ""):
+            raise Problem("Stopped. Nothing was sent.")
+
+
+# --- Commands ---------------------------------------------------------------
+
+
+def preview(items: list[Item], conflicts: list[Item], batches: list[Batch],
+            remote: Remote, args, moving: bool) -> None:
+    replaced = {i.remote for i in conflicts}
+    skipping = args.overwrite == "skip"
+    say(f"Dry run: nothing will change on either Mac.\nTo {remote.label}:")
+    for batch in batches:
+        for source in batch.sources:
+            say(f"  {source.original} -> {source.final}")
+    files = [i for i in items if i.sent and not i.is_dir
+             and not (skipping and i.remote in replaced)]
+    say(f"{plural(len(files), 'file')} to send, {human(sum(i.size for i in files))}")
+    if args.verbose:
+        for item in files:
+            if item.remote not in replaced:
+                say(f"  send     {item.remote}")
+    word = {"skip": "skip   ", "replace": "replace"}.get(args.overwrite, "ask    ")
+    for item in conflicts:
+        say(f"  {word}  {item.remote}  (a different version is there)")
+    if moving:
+        say("After checking the copies, the originals would go to the Trash.")
+
+
+def verify(rsync: Rsync, batches: list[Batch], skipped: set[str]) -> set[str]:
+    """Reread both sides. Returns originals that hold skipped files."""
+    say("Verifying: rereading both copies...")
+    wrong = [i for i in rsync.compare(batches, "--checksum")
+             if i.sent and os.path.basename(i.local) not in IGNORED]
+    bad = [i for i in wrong if i.remote not in skipped]
+    if bad:
+        listed = "\n".join(f"  {i.local}" for i in bad[:20])
+        raise Problem(f"{plural(len(bad), 'item')} did not match after copying:\n{listed}\n"
+                      "All the originals are still in place.")
+    return {i.source.original for i in wrong}
+
+
+def send(args, moving: bool, remote: Remote) -> None:
+    rsync_path, version = find_rsync()
+    trash = find_trash() if moving else ""
+    batches = plan(args, remote, moving)
+    rsync = Rsync(rsync_path, version, remote)
+
+    items = rsync.compare(batches)
+    conflicts = find_conflicts(items, remote, batches)
+    if args.dry_run:
+        preview(items, conflicts, batches, remote, args, moving)
+        return
+
+    choice = args.overwrite
+    if conflicts and choice == "ask":
+        choice = ask_about(conflicts, remote)
+    skipped = {i.remote for i in conflicts} if choice == "skip" else set()
+
+    options = ["--ignore-existing"] if choice == "skip" else []
+    if args.verbose:
+        options.append("--verbose")
+    if sys.stdout.isatty():
+        options += ["--info=progress2", "--human-readable"]
+    started = time.monotonic()
+    for batch in batches:
+        code = rsync.copy(batch, *options)
+        if code:
+            hint = "Run the same command again to pick up where it stopped."
+            if batch.renamed and batch.sources[0].is_dir and not args.no_target_directory:
+                hint = ("To pick up where it stopped, run it again with -T, so that the folder "
+                        "already\nthere is completed rather than copied into.")
+            raise Problem(f"The copy did not finish (rsync exit {code}). "
+                          f"All the originals are still in place.\n{hint}")
+    seconds = time.monotonic() - started
+
+    keep = verify(rsync, batches, skipped) if moving or args.verify else set()
+
+    sent = [i for i in items if i.sent and not i.is_dir and i.remote not in skipped]
+    size = sum(i.size for i in sent)
+    speed = f", {human(size / seconds)}/s" if size > 10_000_000 else ""
+    done = (f"Sent {plural(len(sent), 'file')} to {remote.label} "
+            f"({human(size)} in {seconds:.0f} s{speed})" if sent
+            else f"No files needed sending to {remote.label}")
+    say(done + (", verified." if moving or args.verify else "."))
+    if skipped:
+        say(f"Skipped {plural(len(skipped), 'file')} with a different version there.")
+
+    if moving:
+        originals = [s.original for b in batches for s in b.sources]
+        going = [path for path in originals if path not in keep]
+        for start in range(0, len(going), 200):
+            subprocess.run([trash, *going[start:start + 200]])
+        left = [path for path in going if os.path.lexists(path)]
+        if left:
+            raise Problem("Copied, but these originals could not be put in the Trash:\n"
+                          + "\n".join(f"  {path}" for path in left))
+        if going:
+            say(f"Put {plural(len(going), 'original')} in the Trash.")
+        for path in sorted(keep):
+            say(f"Left in place, because it holds skipped files: {path}")
+
+
+def check(remote: Remote, moving: bool) -> None:
+    path, version = find_rsync()
+    say(f"This Mac:   {local_name()}, rsync {'.'.join(map(str, rsync_version(version)))} ({path})")
+    say(f"Other Mac:  {remote.name}, rsync "
+        f"{'.'.join(map(str, rsync_version(remote.version)))} ({remote.rsync})")
+    if moving:
+        say(f"Trash:      {find_trash()}")
+    dates = has_crtimes(version) and has_crtimes(remote.version)
+    say(f"Creation dates will {'' if dates else 'not '}be kept.")
+    say("Ready.")
+
+
+def parse(prog: str, action: str, argv: list[str]) -> argparse.Namespace:
+    verb = {"cp": "Copy", "mv": "Move"}[action]
+    parser = argparse.ArgumentParser(
+        prog=prog, allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        usage=f"{prog} [options] source ... destination\n"
+              f"       {prog} [options] --same-path source ...\n"
+              f"       {prog} --check",
+        description=f"{verb} files and folders from this Mac to the {prog[-3:].title()}.",
+        epilog=EPILOG.format(prog=prog))
+    parser.add_argument("paths", nargs="*", help=argparse.SUPPRESS)
+    clobber = parser.add_argument_group("when a different version is already there")
+    for flags, value, text in ((("-i",), "ask", "ask what to do (the default)"),
+                               (("-f",), "replace", "replace it without asking"),
+                               (("-n",), "skip", "skip it without asking")):
+        clobber.add_argument(*flags, dest="overwrite", action="store_const", const=value,
+                             default="ask", help=text)
+    parser.add_argument("--dry-run", action="store_true", help="show what would happen, then stop")
+    parser.add_argument("--same-path", action="store_true",
+                        help="send each source to the same place under your home folder there")
+    parser.add_argument("-T", "--no-target-directory", action="store_true",
+                        help="the destination is the new name, even if that folder exists")
+    parser.add_argument("-v", "--verbose", action="store_true", help="list each file")
+    parser.add_argument("--check", action="store_true", help="test the connection and setup")
+    if action == "cp":
+        parser.add_argument("--verify", action="store_true",
+                            help="reread both copies afterward (mv2... always does)")
+        for flag in ("-R", "-r", "-a", "-p"):
+            parser.add_argument(flag, action="store_true", dest="ignored", help=argparse.SUPPRESS)
+    else:
+        parser.set_defaults(verify=True)
+    args = parser.parse_intermixed_args(argv)
+    if not args.check:
+        if args.same_path and args.no_target_directory:
+            parser.error("-T needs a destination, so it can't go with --same-path")
+        if not args.paths:
+            parser.error("no source given")
+        if len(args.paths) == 1 and not args.same_path:
+            parser.error("no destination given (use --same-path for the same place there)")
+        if "" in args.paths:
+            parser.error("a source or destination is empty")
+    return args
+
+
+def main() -> int:
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
+    prog = os.path.basename(sys.argv[0])
+    match = re.fullmatch(r"(cp|mv)2(pro|air)", prog)
+    if not match:
+        print("Run this as cp2pro, cp2air, mv2pro or mv2air.", file=sys.stderr)
+        return 2
+    action, where = match.groups()
+    target, moving = TARGETS[where], action == "mv"
+    args = parse(prog, action, sys.argv[1:])
+
+    remote = None
+    try:
+        here = local_name()
+        if is_target(here, target):
+            other = f"{action}2{'air' if where == 'pro' else 'pro'}"
+            raise Problem(f"this Mac is the {where.title()}. To send files to the other Mac, "
+                          f"use {other}.")
+        # /tmp, because the usual macOS temporary folder is too long for a socket path
+        with tempfile.TemporaryDirectory(prefix="send2mac-", dir="/tmp") as folder:
+            remote = Remote(ssh_host(where), f"the {where.title()}", f"{folder}/ssh")
+            if shutil.which("caffeinate"):  # keep this Mac awake until we exit
+                subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+            try:
+                remote.connect()
+                remote.probe()
+                if remote.name.split(".")[0].lower() == here.split(".")[0].lower():
+                    raise Problem(f"{remote.host} is this Mac, not the other one")
+                if not remote.rsync:
+                    raise Problem(f"{remote.label} needs rsync {'.'.join(map(str, MIN_RSYNC))} "
+                                  f"or later.\n{RSYNC_HELP}")
+                if args.check:
+                    check(remote, moving)
+                else:
+                    send(args, moving, remote)
+            finally:
+                remote.close()
+    except Problem as problem:
+        print(f"{prog}: {problem}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print(f"\n{prog}: interrupted. Anything not yet in the Trash is still in place.",
+              file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
