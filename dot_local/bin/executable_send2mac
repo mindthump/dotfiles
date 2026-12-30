@@ -160,7 +160,7 @@ class Remote:
                 message = errors.read().strip()
             if code == 0:
                 return
-            if not re.search(r"timed out|no route|resolve|is down|unreachable|not known|reset",
+            if not re.search(r"timed out|no route|resolve|is down|unreachable|not known|reset|undefined error",
                              message, re.IGNORECASE):
                 raise Problem(f"Could not sign in to {self.label} ({self.host}):\n{message}\n"
                               "Check that Remote Login is on there "

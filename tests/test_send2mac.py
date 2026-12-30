@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
         -G) exit 0 ;;
         -O) exit 0 ;;
         -MNf) if [ -e "$HOME/asleep" ]; then
-                  rm "$HOME/asleep"; echo "Operation timed out" >&2; exit 255
+                  rm "$HOME/asleep"; cat "$HOME/.error" >&2; exit 255
               fi
               [ -z "$FAKE_SSH_ERROR" ] || { echo "$FAKE_SSH_ERROR" >&2; exit 255; }; exit 0 ;;
         -o|-l) shift 2 ;;
@@ -253,10 +253,14 @@ class Send2MacTest(unittest.TestCase):
         self.assertIn("Ready.", self.send("cp2pro", "--check"))
 
     def test_waits_for_a_sleeping_mac(self):
-        self.write(self.here, "asleep")
         self.write(self.here, "a")
-        self.assertIn("may be asleep", self.send("cp2pro", "a", "."))
-        self.assertEqual(set(self.files(self.there)), {"a"})
+        # The second is what macOS ssh sometimes says instead of a real reason
+        for error in ("Operation timed out", "Undefined error: 0"):
+            with self.subTest(error):
+                self.write(self.here, "asleep")
+                self.write(self.here, ".error", f"ssh: connect to host x port 22: {error}\n")
+                self.assertIn("may be asleep", self.send("cp2pro", "a", "."))
+                self.assertEqual(set(self.files(self.there)), {"a"})
 
     def test_sign_in_failure_does_not_retry(self):
         self.write(self.here, "a")
