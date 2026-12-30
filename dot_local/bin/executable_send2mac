@@ -27,6 +27,7 @@ MIN_RSYNC = (3, 2, 4)  # first version that quotes remote file names itself
 RSYNC_PLACES = ("/opt/local/bin/rsync", "/opt/homebrew/bin/rsync", "/usr/local/bin/rsync")
 CONNECT_SECONDS = 60  # how long to wait for a sleeping Mac
 IGNORED = {".DS_Store"}  # copied, but never worth a question or a failed check
+MARK = "send2mac:"  # starts each line we ask rsync to print
 PARTIAL_DIR = ".rsync-partial"
 # Attributes macOS manages itself and may refuse to let rsync write
 SYSTEM_XATTRS = ("com.apple.provenance", "com.apple.macl")
@@ -160,8 +161,8 @@ class Remote:
                 message = errors.read().strip()
             if code == 0:
                 return
-            if not re.search(r"timed out|no route|resolve|is down|unreachable|not known|reset|undefined error",
-                             message, re.IGNORECASE):
+            if not re.search(r"timed out|no route|resolve|is down|unreachable|not known|reset"
+                             r"|undefined error", message, re.IGNORECASE):
                 raise Problem(f"Could not sign in to {self.label} ({self.host}):\n{message}\n"
                               "Check that Remote Login is on there "
                               "(System Settings > General > Sharing).")
@@ -404,23 +405,48 @@ class Rsync:
         return [*self.base, *extra, "--", *batch.args(), f"{self.remote.host}:{batch.dest}"]
 
     def compare(self, batches: list[Batch], *extra: str) -> list[Item]:
-        """What rsync would do, without doing it."""
+        """What rsync would do with every file, without doing it.
+
+        Stops unless rsync accounts for every local file, so that output we
+        can't read is never taken to mean "nothing to do".
+        """
         items = []
         for batch in batches:
-            result = run(self.command(batch, "--dry-run", "--out-format=%i %l %n", *extra))
+            expected = {path for source in batch.sources for path in contents(source)}
+            # Given twice, --itemize-changes lists unchanged files too
+            result = run(self.command(batch, "--dry-run", "-ii",
+                                      f"--out-format={MARK}%i|%l|%n", *extra))
             if result.returncode:
                 raise Problem(f"rsync could not compare the files (exit {result.returncode}). "
                               "Nothing was changed by this step.")
             for line in result.stdout.splitlines():
-                match = re.fullmatch(r"([<>ch.*]\S{10}) +(\d+) (.*)", line)
-                if match:
-                    name = re.sub(r"\\#(\d{3})", lambda m: chr(int(m[1], 8)), match[3])
-                    items.append(Item(match[1], int(match[2]), batch,
-                                      *batch.locate(name.rstrip("/"))))
+                if re.match(r"created (directory|\d+ director)", line):
+                    continue
+                # The flags are 11 characters, or 12 in MacPorts' patched rsync
+                match = re.fullmatch(MARK + r"([<>ch.][fdLDS][^|]{9,})\|(\d+)\|(.*)", line)
+                if not match:
+                    raise Problem(f"rsync said something unexpected, so stopping here:\n  {line}")
+                name = re.sub(r"\\#(\d{3})", lambda m: chr(int(m[1], 8)), match[3])
+                items.append(Item(match[1], int(match[2]), batch,
+                                  *batch.locate(name.rstrip("/"))))
+            missing = expected - {item.local for item in items}
+            if missing:
+                raise Problem(f"rsync did not account for {plural(len(missing), 'file')}, "
+                              f"so stopping here:\n  {min(missing)}")
         return items
 
     def copy(self, batch: Batch, *extra: str) -> int:
         return subprocess.run(self.command(batch, *extra)).returncode
+
+
+def contents(source: Source) -> list[str]:
+    """Every file and folder rsync should report for a source."""
+    paths = [source.path]
+    if source.is_dir:
+        for folder, folders, files in os.walk(source.path):
+            paths += [os.path.join(folder, name) for name in folders + files
+                      if name not in IGNORED]
+    return paths
 
 
 def file_hash(path: str) -> str:

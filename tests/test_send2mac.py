@@ -235,6 +235,37 @@ class Send2MacTest(unittest.TestCase):
         self.assertIn("exit 23", self.send("mv2pro", "d", ".", code=1))
         self.assertEqual(set(self.files(self.here)), {"d/a"})
 
+    # --- other builds of rsync
+
+    def filter_rsync(self, sed):
+        """Put an rsync first on PATH whose dry-run output goes through sed."""
+        real = subprocess.run(["which", "rsync"], capture_output=True, text=True).stdout.strip()
+        fake = self.bin / "rsync"
+        fake.write_text(f'#!/bin/sh\ncase "$*" in *--server*) exec {real} "$@";; '
+                        f"*--dry-run*) {real} \"$@\" | sed -E '{sed}';; "
+                        f'*) exec {real} "$@";; esac\n')
+        fake.chmod(0o755)
+
+    def test_macports_rsync_has_a_longer_change_code(self):
+        self.filter_rsync(r"s/^(send2mac:[^|]*)([^|])\|/\1\2\2|/")
+        for test in (self.test_conflicts, self.test_dry_run_changes_nothing,
+                     self.test_move_keeps_everything_if_a_copy_is_wrong):
+            for root in (self.here, self.there):
+                subprocess.run(["find", root, "-mindepth", "1", "-delete"], check=True)
+            with self.subTest(test.__name__):
+                test()
+
+    def test_stops_if_rsync_output_is_unreadable(self):
+        self.write(self.here, "d/a", "new version")
+        self.write(self.there, "d/a", "old")
+        for sed in ("s/^send2mac:/other:/", "s/^send2mac:[^|]*/send2mac:?/", "/^send2mac:.*a$/d"):
+            with self.subTest(sed):
+                self.filter_rsync(sed)
+                self.send("cp2pro", "-f", "d", ".", code=1)
+                self.send("mv2pro", "-f", "d", ".", code=1)
+                self.assertEqual(self.files(self.there), {"d/a": "old"})
+                self.assertEqual(self.files(self.here), {"d/a": "new version"})
+
     # --- the rest
 
     def test_dry_run_changes_nothing(self):
